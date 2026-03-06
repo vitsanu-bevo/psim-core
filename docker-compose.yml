@@ -1,0 +1,27 @@
+services:
+  psim-core:
+    build: .
+    container_name: psim-core
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3400}:3400"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PORT: "3400"
+      DATABASE_URL: "postgresql://authuser:authpass@host.docker.internal:5433/psimdb?sslmode=disable"
+      REDIS_URL: "redis://host.docker.internal:6379"
+      NATS_URL: "nats://host.docker.internal:4222"
+      JWT_SECRET: "${JWT_SECRET:-fff501c9b968c74eee02f80d9187f622060364d55f6f89ad681a3d7d41e8470a}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-*}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:3400/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+networks:
+  default:
+    name: psim-network

@@ -1,0 +1,129 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/bevo/psim-core/config"
+	"github.com/bevo/psim-core/internal/activity"
+	"github.com/bevo/psim-core/internal/assignee"
+	"github.com/bevo/psim-core/internal/alarm"
+	"github.com/bevo/psim-core/internal/authclient"
+	"github.com/bevo/psim-core/internal/scheduler"
+	"github.com/bevo/psim-core/internal/api"
+	psimconfig "github.com/bevo/psim-core/internal/config"
+	"github.com/bevo/psim-core/internal/contact"
+	"github.com/bevo/psim-core/internal/db"
+	"github.com/bevo/psim-core/internal/device"
+	"github.com/bevo/psim-core/internal/event"
+	"github.com/bevo/psim-core/internal/eventrule"
+	"github.com/bevo/psim-core/internal/incident"
+	"github.com/bevo/psim-core/internal/plan"
+	"github.com/bevo/psim-core/internal/ws"
+	"github.com/nats-io/nats.go"
+)
+
+func main() {
+	cfg := config.Load()
+
+	slog.Info("psim-core starting",
+		"port", cfg.Port,
+		"db", cfg.DatabaseURL[:40]+"...",
+		"nats", cfg.NatsURL,
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		slog.Error("database connection failed", "error", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+	slog.Info("database connected")
+
+	var nc *nats.Conn
+	nc, err = nats.Connect(cfg.NatsURL)
+	if err != nil {
+		slog.Warn("NATS connection failed — running without messaging", "error", err)
+	} else {
+		defer nc.Drain()
+		slog.Info("NATS connected", "url", cfg.NatsURL)
+	}
+
+	hub := ws.NewHub()
+
+	activityStore := activity.NewStore(pool)
+	configStore   := psimconfig.NewStore(pool)
+
+	// Start background scheduler (neglected incidents, future: auto-close)
+	sched := scheduler.New(pool, configStore, activityStore, hub)
+	sched.Start()
+	defer sched.Stop()
+
+	handlers := &api.Handlers{
+		Events:     event.NewStore(pool),
+		Incidents:  incident.NewStore(pool),
+		Devices:    device.NewStore(pool),
+		Alarms:     alarm.NewStore(pool),
+		Configs:    configStore,
+		EventRules: eventrule.NewStore(pool),
+		Contacts:     contact.NewStore(pool),
+		Plans:        plan.NewStore(pool),
+		PlanTriggers: plan.NewTriggerStore(pool),
+		Activities: activityStore,
+		Assignees:  assignee.NewStore(pool),
+		AuthClient: authclient.New(
+			cfg.AuthServiceURL, cfg.AuthAppCode,
+			"admin", "Admin123!", // read-only admin for user lookup
+		),
+		Hub:        hub,
+		NC:         nc,
+		Cfg:        cfg,
+	}
+
+	router := api.NewRouter(handlers, hub, cfg.CorsOrigins)
+
+	srv := &http.Server{
+		Addr:         ":" + cfg.Port,
+		Handler:      router,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+
+	go func() {
+		slog.Info("psim-core listening", "addr", srv.Addr)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("server error", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	fmt.Printf(`
+  ┌─────────────────────────────────────────┐
+  │  PSIM Core — Security Platform Backend  │
+  │                                         │
+  │  API:    http://localhost:%s          │
+  │  WS:     ws://localhost:%s/ws         │
+  │  Health: http://localhost:%s/health   │
+  └─────────────────────────────────────────┘
+`, cfg.Port, cfg.Port, cfg.Port)
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	slog.Info("shutting down...")
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutCancel()
+	srv.Shutdown(shutCtx)
+	slog.Info("psim-core stopped")
+}
