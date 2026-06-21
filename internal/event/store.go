@@ -30,6 +30,15 @@ func (s *Store) Insert(ctx context.Context, req *IngestRequest) (*Event, error) 
 	payloadJSON, _ := json.Marshal(req.Payload)
 	metaJSON, _ := json.Marshal(req.Metadata)
 
+	deviceID := req.DeviceID
+	if deviceID != nil && *deviceID == "" {
+		deviceID = nil
+	}
+	siteID := req.SiteID
+	if siteID != nil && *siteID == "" {
+		siteID = nil
+	}
+
 	var locSQL *string
 	if req.Location != nil {
 		v := fmt.Sprintf("SRID=4326;POINT(%f %f)", req.Location.Lon, req.Location.Lat)
@@ -41,7 +50,7 @@ func (s *Store) Insert(ctx context.Context, req *IngestRequest) (*Event, error) 
 		INSERT INTO events (event_type, source, severity, device_id, site_id, location, payload, metadata, timestamp)
 		VALUES ($1, $2, $3, $4, $5, ST_GeogFromText($6), $7, $8, $9)
 		RETURNING id, event_type, source, severity, device_id, site_id, payload, metadata, timestamp, created_at
-	`, req.EventType, req.Source, req.Severity, req.DeviceID, req.SiteID, locSQL,
+	`, req.EventType, req.Source, req.Severity, deviceID, siteID, locSQL,
 		payloadJSON, metaJSON, ts,
 	).Scan(&evt.ID, &evt.EventType, &evt.Source, &evt.Severity, &evt.DeviceID, &evt.SiteID,
 		&payloadJSON, &metaJSON, &evt.Timestamp, &evt.CreatedAt)

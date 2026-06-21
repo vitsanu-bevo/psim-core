@@ -82,11 +82,26 @@ func (h *Handlers) IngestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	evt, err := h.Events.Insert(r.Context(), &req)
+	evt, err := h.IngestPipeline(r.Context(), &req)
 	if err != nil {
 		slog.Error("insert event failed", "error", err)
 		Error(w, http.StatusInternalServerError, "failed to store event")
 		return
+	}
+
+	JSON(w, http.StatusCreated, evt)
+}
+
+// IngestPipeline stores an event, broadcasts it, and runs incident/action rules.
+// Used by HTTP ingest and NATS subscribers from device-hub.
+func (h *Handlers) IngestPipeline(ctx context.Context, req *event.IngestRequest) (*event.Event, error) {
+	if req.EventType == "" || req.Source == "" {
+		return nil, fmt.Errorf("event_type and source are required")
+	}
+
+	evt, err := h.Events.Insert(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 
 	h.Hub.Broadcast(map[string]any{"type": "event", "data": evt})
@@ -97,22 +112,18 @@ func (h *Handlers) IngestEvent(w http.ResponseWriter, r *http.Request) {
 		h.NC.Publish(subject, data)
 	}
 
-	// Auto-create incident when an active event rule matches
-	shouldCreate, _ := h.EventRules.Matches(r.Context(), req.EventType, req.Severity)
+	shouldCreate, _ := h.EventRules.Matches(ctx, req.EventType, req.Severity)
 	if shouldCreate {
-		lc := h.Configs.GetLifecycleConfig(r.Context())
+		lc := h.Configs.GetLifecycleConfig(ctx)
 		reopened := false
 
-		// ── Reopen check (runs BEFORE creating new incident) ──────────────────
-		// If reopen_on_new=true and there's a recently resolved incident that
-		// matches this event → reopen it instead of creating a duplicate.
 		if lc.ReopenOnNew {
 			if target, _ := h.Incidents.FindReopenTarget(
-				r.Context(), req.DeviceID, req.EventType, lc.ReopenWindowHours,
+				ctx, req.DeviceID, req.EventType, lc.ReopenWindowHours,
 			); target != nil {
-				if inc, err := h.Incidents.Reopen(r.Context(), target.ID, req.EventType, req.Source); err == nil {
+				if inc, err := h.Incidents.Reopen(ctx, target.ID, req.EventType, req.Source); err == nil {
 					h.Hub.Broadcast(map[string]any{"type": "incident.reopened", "data": inc})
-					h.Activities.Create(r.Context(), inc.ID, &activity.CreateRequest{
+					h.Activities.Create(ctx, inc.ID, &activity.CreateRequest{
 						Type:  "system",
 						Actor: "system",
 						Content: fmt.Sprintf(
@@ -120,8 +131,8 @@ func (h *Handlers) IngestEvent(w http.ResponseWriter, r *http.Request) {
 							req.EventType, req.Source,
 						),
 						Metadata: map[string]any{
-							"event_type":      req.EventType,
-							"source":          req.Source,
+							"event_type":       req.EventType,
+							"source":           req.Source,
 							"reopened_from_id": target.ID,
 						},
 					})
@@ -129,14 +140,11 @@ func (h *Handlers) IngestEvent(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		// ──────────────────────────────────────────────────────────────────────
 
-		// Create new incident only if we didn't reopen an existing one
 		if !reopened {
 			title := formatTitle(req.EventType, req.Source)
-			slaMin := h.Configs.GetSLAMinutes(r.Context(), req.Severity)
-			// Auto-assign to operator group based on assignment_rules config
-			assignee := h.autoAssign(r.Context(), req.EventType, req.Severity)
+			slaMin := h.Configs.GetSLAMinutes(ctx, req.Severity)
+			assignee := h.autoAssign(ctx, req.EventType, req.Severity)
 			incReq := &incident.CreateRequest{
 				Title:      title,
 				Severity:   req.Severity,
@@ -154,15 +162,14 @@ func (h *Handlers) IngestEvent(w http.ResponseWriter, r *http.Request) {
 				incReq.Lat = &req.Location.Lat
 				incReq.Lng = &req.Location.Lon
 			}
-			if inc, err := h.Incidents.Create(r.Context(), incReq); err == nil {
+			if inc, err := h.Incidents.Create(ctx, incReq); err == nil {
 				h.Hub.Broadcast(map[string]any{"type": "incident", "data": inc})
-				h.Activities.Create(r.Context(), inc.ID, &activity.CreateRequest{
+				h.Activities.Create(ctx, inc.ID, &activity.CreateRequest{
 					Type:    "system",
 					Actor:   "system",
 					Content: "Incident created automatically from event: " + req.EventType,
 					Metadata: map[string]any{"event_type": req.EventType, "source": req.Source},
 				})
-				// Run action engine with incident context
 				if h.BindingResolver != nil && h.ActionEngine != nil {
 					go func(incID string) {
 						bgCtx := context.Background()
@@ -172,18 +179,15 @@ func (h *Handlers) IngestEvent(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	} else {
-		// No incident rule match — still run context resolution + actions
-		if h.BindingResolver != nil && h.ActionEngine != nil {
-			go func() {
-				bgCtx := context.Background()
-				bindings, _ := h.BindingResolver.Resolve(bgCtx, evt)
-				h.ActionEngine.RunForEvent(bgCtx, evt, bindings, nil)
-			}()
-		}
+	} else if h.BindingResolver != nil && h.ActionEngine != nil {
+		go func() {
+			bgCtx := context.Background()
+			bindings, _ := h.BindingResolver.Resolve(bgCtx, evt)
+			h.ActionEngine.RunForEvent(bgCtx, evt, bindings, nil)
+		}()
 	}
 
-	JSON(w, http.StatusCreated, evt)
+	return evt, nil
 }
 
 func (h *Handlers) IngestBatch(w http.ResponseWriter, r *http.Request) {

@@ -87,12 +87,7 @@ func main() {
 	natsSub := psimnats.NewSubscriber(nc, pool, artifactStore)
 	if err := natsSub.Start(); err != nil {
 		slog.Warn("NATS command result subscriber failed", "error", err)
-}
-
-	// Start background scheduler (neglected incidents, future: auto-close)
-	sched := scheduler.New(pool, configStore, activityStore, hub)
-	sched.Start()
-	defer sched.Stop()
+	}
 
 	handlers := &api.Handlers{
 		Events:     event.NewStore(pool),
@@ -119,6 +114,16 @@ func main() {
 		ActionEngine:   actionEngine,
 		Artifacts:      artifactStore,
 	}
+
+	eventSub := psimnats.NewEventSubscriber(nc, handlers)
+	if err := eventSub.Start(); err != nil {
+		slog.Warn("NATS event ingest subscriber failed", "error", err)
+	}
+
+	// Start background scheduler (neglected incidents, future: auto-close)
+	sched := scheduler.New(pool, configStore, activityStore, hub)
+	sched.Start()
+	defer sched.Stop()
 
 	router := api.NewRouter(handlers, hub, cfg.CorsOrigins)
 
