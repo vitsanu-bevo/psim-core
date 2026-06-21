@@ -11,20 +11,27 @@ import (
 	"time"
 
 	"github.com/bevo/psim-core/config"
+	"github.com/bevo/psim-core/internal/actionengine"
+	"github.com/bevo/psim-core/internal/actionpolicy"
 	"github.com/bevo/psim-core/internal/activity"
-	"github.com/bevo/psim-core/internal/assignee"
+	"github.com/bevo/psim-core/internal/adapter"
 	"github.com/bevo/psim-core/internal/alarm"
-	"github.com/bevo/psim-core/internal/authclient"
-	"github.com/bevo/psim-core/internal/scheduler"
 	"github.com/bevo/psim-core/internal/api"
+	"github.com/bevo/psim-core/internal/artifact"
+	"github.com/bevo/psim-core/internal/assignee"
+	"github.com/bevo/psim-core/internal/authclient"
+	"github.com/bevo/psim-core/internal/binding"
 	psimconfig "github.com/bevo/psim-core/internal/config"
 	"github.com/bevo/psim-core/internal/contact"
 	"github.com/bevo/psim-core/internal/db"
 	"github.com/bevo/psim-core/internal/device"
+	"github.com/bevo/psim-core/internal/entity"
 	"github.com/bevo/psim-core/internal/event"
 	"github.com/bevo/psim-core/internal/eventrule"
 	"github.com/bevo/psim-core/internal/incident"
+	psimnats "github.com/bevo/psim-core/internal/nats"
 	"github.com/bevo/psim-core/internal/plan"
+	"github.com/bevo/psim-core/internal/scheduler"
 	"github.com/bevo/psim-core/internal/ws"
 	"github.com/nats-io/nats.go"
 )
@@ -63,6 +70,25 @@ func main() {
 	activityStore := activity.NewStore(pool)
 	configStore   := psimconfig.NewStore(pool)
 
+	// --- Event-Driven Action Framework ---
+	entityStore      := entity.NewStore(pool)
+	bindingResolver  := binding.NewResolver(pool, entityStore)
+	policyStore      := actionpolicy.NewStore(pool)
+	artifactStore    := artifact.NewStore(pool)
+
+	adapterRegistry := adapter.NewRegistry()
+	adapterRegistry.Register(adapter.NewDeviceHubAdapter(cfg.DeviceHubURL))
+	adapterRegistry.Register(adapter.NewWebhookAdapter())
+	adapterRegistry.Register(adapter.NewNoteAdapter())
+
+	actionEngine := actionengine.New(pool, policyStore, adapterRegistry, artifactStore)
+
+	// Subscribe to device-hub command results via NATS
+	natsSub := psimnats.NewSubscriber(nc, pool, artifactStore)
+	if err := natsSub.Start(); err != nil {
+		slog.Warn("NATS command result subscriber failed", "error", err)
+}
+
 	// Start background scheduler (neglected incidents, future: auto-close)
 	sched := scheduler.New(pool, configStore, activityStore, hub)
 	sched.Start()
@@ -84,9 +110,14 @@ func main() {
 			cfg.AuthServiceURL, cfg.AuthAppCode,
 			"admin", "Admin123!", // read-only admin for user lookup
 		),
-		Hub:        hub,
-		NC:         nc,
-		Cfg:        cfg,
+		Hub:            hub,
+		NC:             nc,
+		Cfg:            cfg,
+		Entities:       entityStore,
+		BindingResolver: bindingResolver,
+		PolicyStore:    policyStore,
+		ActionEngine:   actionEngine,
+		Artifacts:      artifactStore,
 	}
 
 	router := api.NewRouter(handlers, hub, cfg.CorsOrigins)

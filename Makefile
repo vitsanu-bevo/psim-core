@@ -7,6 +7,7 @@ run: build
 	./psim-core
 
 dev:
+	@fuser -k 3400/tcp 2>/dev/null; sleep 0.3; true
 	go run ./cmd/server/
 
 migrate:

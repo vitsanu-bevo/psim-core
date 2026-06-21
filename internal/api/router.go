@@ -89,6 +89,35 @@ func NewRouter(h *Handlers, hub *ws.Hub, corsOrigins string) *chi.Mux {
 		r.Get("/event-rules/{id}", h.GetEventRule)
 		r.Patch("/event-rules/{id}", h.UpdateEventRule)
 		r.Delete("/event-rules/{id}", h.DeleteEventRule)
+
+		// ── Entity Registry ──────────────────────────────────────────────
+		r.Get("/entities", h.ListEntities)
+		r.Post("/entities", h.CreateEntity)
+		r.Get("/entities/{id}", h.GetEntity)
+		r.Patch("/entities/{id}", h.UpdateEntity)
+		r.Delete("/entities/{id}", h.DeleteEntity)
+		r.Post("/entity-links", h.CreateEntityLink)
+		r.Get("/entities/{id}/links", h.ListEntityLinks)
+
+		// ── Context Bindings ─────────────────────────────────────────────
+		r.Get("/events/{id}/bindings", h.GetEventBindings)
+		r.Post("/events/{id}/resolve-context", h.ResolveEventContext)
+
+		// ── Evidence Artifacts ───────────────────────────────────────────
+		r.Get("/events/{id}/evidence", h.GetEventEvidence)
+		r.Get("/incidents/{id}/evidence", h.GetIncidentEvidence)
+
+		// ── Action Definitions & Policies ────────────────────────────────
+		r.Get("/action-definitions", h.ListActionDefinitions)
+		r.Get("/action-policies", h.ListActionPolicies)
+		r.Post("/action-policies", h.CreateActionPolicy)
+		r.Get("/action-policies/{id}", h.GetActionPolicy)
+		r.Patch("/action-policies/{id}", h.UpdateActionPolicy)
+		r.Delete("/action-policies/{id}", h.DeleteActionPolicy)
+
+		// ── Action Executions ────────────────────────────────────────────
+		r.Get("/action-executions/{id}", h.GetActionExecution)
+		r.Post("/incidents/{id}/actions/{action_code}", h.ManualTriggerAction)
 	})
 
 	return r

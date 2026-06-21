@@ -19,13 +19,18 @@ import (
 	"time"
 
 	"github.com/bevo/psim-core/config"
+	"github.com/bevo/psim-core/internal/actionengine"
+	"github.com/bevo/psim-core/internal/actionpolicy"
 	"github.com/bevo/psim-core/internal/activity"
+	"github.com/bevo/psim-core/internal/alarm"
+	"github.com/bevo/psim-core/internal/artifact"
 	"github.com/bevo/psim-core/internal/assignee"
 	"github.com/bevo/psim-core/internal/authclient"
-	"github.com/bevo/psim-core/internal/alarm"
+	"github.com/bevo/psim-core/internal/binding"
 	psimconfig "github.com/bevo/psim-core/internal/config"
 	"github.com/bevo/psim-core/internal/contact"
 	"github.com/bevo/psim-core/internal/device"
+	"github.com/bevo/psim-core/internal/entity"
 	"github.com/bevo/psim-core/internal/event"
 	"github.com/bevo/psim-core/internal/eventrule"
 	"github.com/bevo/psim-core/internal/incident"
@@ -51,6 +56,13 @@ type Handlers struct {
 	Hub           *ws.Hub
 	NC            *nats.Conn
 	Cfg           *config.Config
+
+	// Event-Driven Action Framework
+	Entities        *entity.Store
+	BindingResolver *binding.Resolver
+	PolicyStore     *actionpolicy.Store
+	ActionEngine    *actionengine.Engine
+	Artifacts       *artifact.Store
 
 	// Round-robin counters per role (in-memory)
 	rrMu  sync.Mutex
@@ -150,7 +162,24 @@ func (h *Handlers) IngestEvent(w http.ResponseWriter, r *http.Request) {
 					Content: "Incident created automatically from event: " + req.EventType,
 					Metadata: map[string]any{"event_type": req.EventType, "source": req.Source},
 				})
+				// Run action engine with incident context
+				if h.BindingResolver != nil && h.ActionEngine != nil {
+					go func(incID string) {
+						bgCtx := context.Background()
+						bindings, _ := h.BindingResolver.Resolve(bgCtx, evt)
+						h.ActionEngine.RunForEvent(bgCtx, evt, bindings, &incID)
+					}(inc.ID)
+				}
 			}
+		}
+	} else {
+		// No incident rule match — still run context resolution + actions
+		if h.BindingResolver != nil && h.ActionEngine != nil {
+			go func() {
+				bgCtx := context.Background()
+				bindings, _ := h.BindingResolver.Resolve(bgCtx, evt)
+				h.ActionEngine.RunForEvent(bgCtx, evt, bindings, nil)
+			}()
 		}
 	}
 
