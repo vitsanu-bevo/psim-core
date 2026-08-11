@@ -1416,6 +1416,10 @@ func (h *Handlers) ServeFile(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.Header().Set("Cache-Control", "public, max-age=86400")
+		// Face/capture evidence changes often during lab integration — don't sticky-cache
+		if strings.HasPrefix(sub, "megvii/") {
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		}
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, resp.Body)
 		return

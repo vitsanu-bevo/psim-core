@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -91,8 +92,14 @@ func (s *Store) Query(ctx context.Context, q *EventQuery) ([]Event, int, error) 
 
 	if q.EventType != "" {
 		n++
-		where += fmt.Sprintf(" AND event_type = $%d", n)
-		args = append(args, q.EventType)
+		// Trailing "." means prefix match (e.g. "sensor." → sensor.pm25_alert, sensor.reading)
+		if strings.HasSuffix(q.EventType, ".") {
+			where += fmt.Sprintf(" AND event_type LIKE $%d", n)
+			args = append(args, q.EventType+"%")
+		} else {
+			where += fmt.Sprintf(" AND event_type = $%d", n)
+			args = append(args, q.EventType)
+		}
 	}
 	if q.Source != "" {
 		n++
